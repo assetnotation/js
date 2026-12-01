@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mergeCsv, netWorth, upsertHolding } from './wealth.js';
+import { mergeCsv, netWorth, normalize, upsertHolding } from './wealth.js';
 
 type AssetNotationDocument = Parameters<typeof upsertHolding>[0];
 
@@ -91,5 +91,49 @@ describe('netWorth on a large portfolio', () => {
 		// Measured on 2026-11-13: 41 ms in place, 1 202 ms when each holding copied the list.
 		expect(performance.now() - started).toBeLessThan(500);
 		expect(net.byCurrency[0].net).toMatch(/^20000(\.0+)?$/);
+	});
+});
+
+/* Audit Codex 2026-11-17, angle 2. */
+describe('own keys survive a save', () => {
+	it('keeps a document key named like an inherited property', () => {
+		const doc = JSON.parse(
+			'{"assetnotation":"0.5.0","constructor":"mine","toString":"x"}'
+		) as AssetNotationDocument;
+		const saved = normalize(doc, '2026-12-01T00:00:00Z');
+		expect(Object.hasOwn(saved, 'constructor')).toBe(true);
+		expect(JSON.parse(JSON.stringify(saved))).toMatchObject({ constructor: 'mine', toString: 'x' });
+	});
+
+	it('keeps an attribute named __proto__ as a property, not a prototype', () => {
+		const doc = {
+			holdings: [{ id: 'h1', kind: 'loan', nature: 'liability' }]
+		} as unknown as AssetNotationDocument;
+		const attributes = JSON.parse('{"__proto__":{"x":1},"rate":"3"}') as Record<string, unknown>;
+		const { holding } = upsertHolding(doc, { id: 'h1', attributes });
+		expect(Object.hasOwn(holding.attributes as object, '__proto__')).toBe(true);
+		expect(JSON.stringify(holding.attributes)).toBe('{"__proto__":{"x":1},"rate":"3"}');
+	});
+});
+
+describe('netWorth says which container valuations it left out', () => {
+	it('lists an account valued on its own whose position has no valuation', () => {
+		const doc = {
+			holdings: [
+				{ id: 'h1', kind: 'securities-account', nature: 'asset', currency: 'EUR' },
+				{ id: 'h2', kind: 'equity', nature: 'asset', parentId: 'h1', currency: 'EUR' }
+			],
+			valuations: [
+				{
+					id: 'v1',
+					holdingId: 'h1',
+					asOf: '2026-11-30',
+					value: { amount: '100000', currency: 'EUR' }
+				}
+			]
+		} as unknown as AssetNotationDocument;
+		const n = netWorth(doc);
+		expect(n.unvaluedHoldingIds).toEqual(['h2']);
+		expect(n.uncountedContainerIds).toEqual(['h1']);
 	});
 });

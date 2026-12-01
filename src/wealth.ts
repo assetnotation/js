@@ -41,11 +41,20 @@ export function emptyDocument(generatedAt: string): AssetNotationDocument {
 }
 
 /** The same document, keys in specification order, stamped as generated now. */
+/** Sets an OWN property, whatever its name: `obj['__proto__'] = v` would set
+ *  the prototype instead and the key would vanish at the next save. */
+function poser(obj: Record<string, unknown>, key: string, value: unknown): void {
+	Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 export function normalize(doc: AssetNotationDocument, generatedAt: string): AssetNotationDocument {
 	const stamped: AssetNotationDocument = { ...doc, generatedAt };
 	const ordered: AssetNotationDocument = {};
-	for (const key of KEY_ORDER) if (key in stamped) ordered[key] = stamped[key];
-	for (const key of Object.keys(stamped)) if (!(key in ordered)) ordered[key] = stamped[key];
+	// Own keys only: `key in` saw `constructor` or `toString` through the
+	// prototype and never copied a document's own value for them.
+	for (const key of KEY_ORDER) if (Object.hasOwn(stamped, key)) poser(ordered, key, stamped[key]);
+	for (const key of Object.keys(stamped))
+		if (!Object.hasOwn(ordered, key)) poser(ordered, key, stamped[key]);
 	return ordered;
 }
 
@@ -134,7 +143,7 @@ function mergeAttributes(
 			: {};
 	for (const [key, value] of Object.entries(attributes)) {
 		if (value === null) delete merged[key];
-		else if (value !== undefined) merged[key] = value;
+		else if (value !== undefined) poser(merged, key, value);
 	}
 	if (Object.keys(merged).length === 0) delete holding.attributes;
 	else holding.attributes = merged;
@@ -218,14 +227,19 @@ export interface NetWorth {
 	unvaluedHoldingIds: string[];
 	/** Holdings counted, by their latest valuation. */
 	valuedHoldings: number;
+	/** Containers with a valuation of their own that did not enter the total:
+	 *  a container counts through its leaves (spec section 6), so its own value
+	 *  is left out even where a leaf has none. */
+	uncountedContainerIds: string[];
 }
 
 /**
  * What the document adds up to, from the LATEST valuation of each holding.
  * One line per currency, because converting between them is a judgement call
- * this function refuses to make silently. Containers whose children are
- * valued are counted through their children: a parent with a valuation of its
- * own is counted too, so a document should value one or the other.
+ * this function refuses to make silently. A container is counted through its
+ * leaves, never on its own valuation (spec section 6): an unvalued leaf adds
+ * nothing, and the container's own value is reported in `uncountedContainerIds`
+ * rather than dropped without a word.
  */
 export function netWorth(doc: AssetNotationDocument): NetWorth {
 	const latest = latestValuations(doc);
@@ -238,8 +252,12 @@ export function netWorth(doc: AssetNotationDocument): NetWorth {
 	 * an account worth 100 000 holding positions worth 100 000 is 100 000. */
 	const containers = new Set(entities(doc, 'holdings').map((h) => h.parentId));
 
+	const uncountedContainerIds: string[] = [];
 	for (const h of entities(doc, 'holdings')) {
-		if (containers.has(h.id)) continue;
+		if (containers.has(h.id)) {
+			if (latest.has(h.id)) uncountedContainerIds.push(String(h.id));
+			continue;
+		}
 		const v = latest.get(h.id);
 		const value = v?.value;
 		const amount =
@@ -272,7 +290,8 @@ export function netWorth(doc: AssetNotationDocument): NetWorth {
 		}),
 		oldestAsOf: oldest === undefined ? null : String(oldest.asOf),
 		unvaluedHoldingIds,
-		valuedHoldings
+		valuedHoldings,
+		uncountedContainerIds
 	};
 }
 
