@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- `netWorth` reports `uncountedContainerIds`: containers with a valuation of
+  their own, which the total leaves out because a container counts through its
+  leaves (spec section 6). An account of 100 000 EUR holding one unvalued
+  position no longer drops out of the total without a word.
+
+### Fixed
+
+- A save keeps a document's own keys named like inherited properties.
+  `normalize` tested `key in`, which saw `constructor` or `toString` through
+  the prototype and never copied the document's own value.
+- An attribute named `__proto__` is kept as a property. Assigned with `=`, it
+  set the prototype of the merged object and vanished at the next save while
+  the update reported success.
+
 ## [0.1.17] - 2026-11-15
 
 ### Fixed

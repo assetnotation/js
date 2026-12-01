@@ -326,7 +326,8 @@ describe('the MCP tools', () => {
 			],
 			oldestAsOf: '2026-06-01',
 			unvaluedHoldingIds: ['empty'],
-			valuedHoldings: 4
+			valuedHoldings: 4,
+			uncountedContainerIds: []
 		});
 	});
 
