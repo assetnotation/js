@@ -62,6 +62,12 @@ export function normalize(doc: AssetNotationDocument, generatedAt: string): Asse
  *  stable, and a deleted entity's number is never handed out again within one
  *  document because `n` starts past the highest number present. */
 export function nextId(doc: AssetNotationDocument, collection: string, prefix: string): string {
+	return idAllocator(doc, collection, prefix)();
+}
+
+/** Successive `nextId` answers for one document, read once: an import of a long
+ *  history would otherwise rescan every reference for each row it adds. */
+function idAllocator(doc: AssetNotationDocument, collection: string, prefix: string): () => string {
 	const taken = new Set(entities(doc, collection).map((e) => String(e.id)));
 	// An id another entity already points at is taken too: minted again, a
 	// partial document's dangling `holdingId: "h1"` would hand its valuations
@@ -74,8 +80,12 @@ export function nextId(doc: AssetNotationDocument, collection: string, prefix: s
 		if (m && BigInt(m[1]) > highest) highest = BigInt(m[1]);
 	}
 	let next = highest + 1n;
-	while (taken.has(`${prefix}${next}`)) next += 1n;
-	return `${prefix}${next}`;
+	return () => {
+		while (taken.has(`${prefix}${next}`)) next += 1n;
+		const id = `${prefix}${next}`;
+		next += 1n;
+		return id;
+	};
 }
 
 /** Every id the document points at: the values of the fields named `...Id`. */
@@ -206,8 +216,13 @@ export function addValuation(
 	doc: AssetNotationDocument,
 	input: ValuationInput
 ): { doc: AssetNotationDocument; valuation: Entity } {
+	const valuation = valuationOf(nextId(doc, 'valuations', 'v'), input);
+	return { doc: { ...doc, valuations: [...entities(doc, 'valuations'), valuation] }, valuation };
+}
+
+function valuationOf(id: string, input: ValuationInput): Entity {
 	const valuation: Entity = {
-		id: nextId(doc, 'valuations', 'v'),
+		id,
 		holdingId: input.holdingId,
 		asOf: input.asOf,
 		value: { amount: input.amount, currency: input.currency }
@@ -215,7 +230,7 @@ export function addValuation(
 	if (input.quantity !== undefined) valuation.quantity = input.quantity;
 	if (input.source !== undefined) valuation.source = input.source;
 	if (input.confidence !== undefined) valuation.confidence = input.confidence;
-	return { doc: { ...doc, valuations: [...entities(doc, 'valuations'), valuation] }, valuation };
+	return valuation;
 }
 
 export interface NetWorth {
@@ -346,9 +361,15 @@ export function mergeCsv(
 		entities(imported, 'institutions').map((i) => [i.id, String(i.name)])
 	);
 	const holdingIds = new Map<string, string>();
-	// Holdings this sheet named by an id of its own: another id it wrote is
-	// another holding, whatever the label they share.
-	const named = new Set<string>();
+	// Holdings this sheet names by an id of its own, ALL of them before the
+	// first row: another id it wrote is another holding, whatever the label they
+	// share, and a row further down must not lose its holding to a label match
+	// made above it.
+	const named = new Set(
+		entities(imported, 'holdings')
+			.filter((_, index) => !blank[index].has('id'))
+			.map((h) => String(h.id))
+	);
 	let next = doc;
 
 	for (const [index, h] of entities(imported, 'holdings').entries()) {
@@ -378,12 +399,16 @@ export function mergeCsv(
 	}
 	next = reparent(next, entities(imported, 'holdings'), holdingIds);
 
-	let valuations = 0;
+	// One allocator and one copy for the whole history: per row, both were a
+	// pass over the document, and 4 000 rows took seven seconds.
+	const mint = idAllocator(next, 'valuations', 'v');
+	const byId = new Map(entities(next, 'holdings').map((h) => [String(h.id), h]));
+	const added: Entity[] = [];
 	for (const [index, v] of entities(imported, 'valuations').entries()) {
 		const value = v.value as Entity;
 		const holdingId = holdingIds.get(String(v.holdingId)) ?? String(v.holdingId);
-		const holding = entities(next, 'holdings').find((h) => h.id === holdingId);
-		const result = addValuation(next, {
+		const holding = byId.get(holdingId);
+		const valuation = valuationOf(mint(), {
 			holdingId,
 			asOf: String(v.asOf),
 			amount: String(value.amount),
@@ -393,10 +418,10 @@ export function mergeCsv(
 					: String(value.currency),
 			source: text(v.source)
 		});
-		next = result.doc;
-		valuations++;
+		added.push(valuation);
 	}
-	return { doc: next, holdingIds: [...new Set(holdingIds.values())], valuations };
+	next = { ...next, valuations: [...entities(next, 'valuations'), ...added] };
+	return { doc: next, holdingIds: [...new Set(holdingIds.values())], valuations: added.length };
 }
 
 /**
@@ -481,6 +506,10 @@ function targetHoldingId(
 			`asset-notation: ${sameLabel.length} holdings are labelled "${String(imported.label)}"; give the row an id or an institution`
 		);
 	if (sameLabel.length === 1) return String(sameLabel[0].id);
-	const taken = holdings.some((h) => h.id === imported.id);
+	// A minted id the document already points at would hand the new holding the
+	// history of an absent one: the document's allocator skips those.
+	const taken =
+		holdings.some((h) => h.id === imported.id) ||
+		(!idGiven && referencedIds(doc).has(String(imported.id)));
 	return taken ? nextId(doc, 'holdings', 'h') : String(imported.id);
 }
