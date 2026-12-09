@@ -11,6 +11,17 @@
 
 ### Fixed
 
+- `mergeCsv` files a row the same way whatever the order of the rows. A row
+  matched on its label took a holding that a row further down named by its
+  id, so `b,Epargne` then `a,Epargne` put both amounts on `a`, while the
+  reverse order kept two accounts. Every id the sheet writes is now reserved
+  before the first row.
+- `mergeCsv` no longer gives a row without an id an id the document already
+  points at. A valuation left on an absent `h1` became the history of the
+  new holding.
+- `mergeCsv` imports a long history in one pass. Each row rescanned every
+  reference of the document and copied its valuations, so 4 000 rows of one
+  account took seven seconds on the synchronous path; the ids are the same.
 - A save keeps a document's own keys named like inherited properties.
   `normalize` tested `key in`, which saw `constructor` or `toString` through
   the prototype and never copied the document's own value.
