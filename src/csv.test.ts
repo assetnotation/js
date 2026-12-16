@@ -644,4 +644,61 @@ describe('what an audit found the reader getting wrong', () => {
 			})
 		).toThrow('names another holding');
 	});
+	it('files a row under the same holding whatever the order of the rows', () => {
+		const start = fromCsv('id;label;amount\na;Epargne;50\n', {
+			generatedAt: STAMP,
+			baseCurrency: 'EUR'
+		});
+		const options = { generatedAt: STAMP, baseCurrency: 'EUR' };
+		const holdersOf = (csv: string): string[] =>
+			(mergeCsv(start, csv, options).doc.holdings as Record<string, unknown>[])
+				.map((h) => String(h.id))
+				.sort();
+		expect(holdersOf('id;label;amount\nb;Epargne;100\na;Epargne;200\n')).toEqual(['a', 'b']);
+		expect(holdersOf('id;label;amount\na;Epargne;200\nb;Epargne;100\n')).toEqual(['a', 'b']);
+	});
+
+	it('never hands a new holding the history of an absent one', () => {
+		const start = {
+			...fromCsv('id;label;amount\nh2;Livret;100\n', { generatedAt: STAMP, baseCurrency: 'EUR' })
+		};
+		const dangling = {
+			...(start.valuations as Record<string, unknown>[])[0],
+			id: 'v-old',
+			holdingId: 'h1'
+		};
+		const withDangling = {
+			...start,
+			valuations: [...(start.valuations as Record<string, unknown>[]), dangling]
+		};
+		const { doc } = mergeCsv(withDangling, 'label;amount\nCompte titres;900\n', {
+			generatedAt: STAMP,
+			baseCurrency: 'EUR'
+		});
+		const added = (doc.holdings as Record<string, unknown>[]).find(
+			(h) => h.label === 'Compte titres'
+		);
+		expect(added?.id).not.toBe('h1');
+		const onAdded = (doc.valuations as Record<string, unknown>[]).filter(
+			(v) => v.holdingId === added?.id
+		);
+		expect(onAdded).toHaveLength(1);
+	});
+	it('imports a long history in one pass, with the same ids as one row at a time', () => {
+		const options = { generatedAt: STAMP, baseCurrency: 'EUR' };
+		const start = fromCsv('id;label;amount\nh1;Livret;100\n', options);
+		const day = (i: number): string =>
+			new Date(Date.UTC(2000, 0, 1) + i * 864e5).toISOString().slice(0, 10);
+		let csv = 'id;label;amount;asOf\n';
+		for (let i = 0; i < 4000; i++) csv += `h1;Livret;${String(i)};${day(i)}\n`;
+		const began = performance.now();
+		const { doc, valuations } = mergeCsv(start, csv, options);
+		// Quadratic, this took seven seconds; one pass takes a few dozen milliseconds.
+		expect(performance.now() - began).toBeLessThan(2000);
+		const ids = (doc.valuations as Record<string, unknown>[]).map((v) => v.id);
+		expect(valuations).toBe(4000);
+		expect(ids).toHaveLength(4001);
+		expect(new Set(ids).size).toBe(4001);
+		expect(ids.at(-1)).toBe('v4001');
+	});
 });
