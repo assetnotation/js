@@ -35,9 +35,12 @@ jobs:
       # this is the job that builds the tarball the world installs and signs a
       # statement about where it came from. A movable tag means the thing that
       # attests could be swapped under a name that never changed.
+      # `refs/tags/` and not the bare name: a BRANCH called v0.1.18 would
+      # otherwise check out, pass the version check below and publish a commit
+      # no tag names.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
 
       # No `registry-url`. It looks like the setting that points npm at the
