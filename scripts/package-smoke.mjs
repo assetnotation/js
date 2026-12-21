@@ -10,8 +10,16 @@ import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
 const scratch = mkdtempSync(join(tmpdir(), 'asset-notation-smoke-'));
+// Absolute paths only, nothing looked up on PATH: the npm that runs this script
+// (`npm_execpath`), under the node that runs it.
+const npmCli = process.env.npm_execpath;
+if (!npmCli) throw new Error('run through npm: npm run package-smoke');
 const npm = (args, cwd) =>
-	execFileSync('npm', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+	execFileSync(process.execPath, [npmCli, ...args], {
+		cwd,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'inherit']
+	});
 
 try {
 	const [packed] = JSON.parse(npm(['pack', '--json', '--pack-destination', scratch], root));
@@ -34,7 +42,10 @@ try {
 		`const result = validate(JSON.parse(readFileSync(${JSON.stringify(example)}, 'utf8')));`,
 		'if (!result.valid) { console.error(JSON.stringify(result)); process.exit(1); }'
 	].join('\n');
-	execFileSync('node', ['--input-type=module', '-e', probe], { cwd: consumer, stdio: 'inherit' });
+	execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+		cwd: consumer,
+		stdio: 'inherit'
+	});
 	execFileSync(join(consumer, 'node_modules', '.bin', 'asset-notation'), ['validate', example], {
 		cwd: consumer,
 		stdio: 'inherit'
