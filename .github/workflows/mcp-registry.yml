@@ -102,13 +102,14 @@ jobs:
           # proves nothing. A few tries for propagation.
           name=$(node -p "require('./server.json').name")
           version=$(node -p "require('./server.json').version")
+          encoded=$(node -p "encodeURIComponent(process.argv[1])" "$name")
           for attempt in 1 2 3 4 5; do
-            encoded=$(node -p "encodeURIComponent(process.argv[1])" "$name")
-            if curl --proto '=https' --tlsv1.2 -fsS -o listed.json \
-                "https://registry.modelcontextprotocol.io/v0/servers/$encoded/versions/$version" \
-              && NAME="$name" VERSION="$version" node -e '
-                const { server } = JSON.parse(require("fs").readFileSync("listed.json", "utf8"));
-                process.exit(server?.name === process.env.NAME && server?.version === process.env.VERSION ? 0 : 1);'; then
+            listed=$(curl --proto '=https' --tlsv1.2 -fsS \
+              "https://registry.modelcontextprotocol.io/v0/servers/$encoded/versions/$version" || true)
+            if LISTED="$listed" NAME="$name" VERSION="$version" node -e '
+                let entry;
+                try { entry = JSON.parse(process.env.LISTED).server; } catch { process.exit(1); }
+                process.exit(entry?.name === process.env.NAME && entry?.version === process.env.VERSION ? 0 : 1);'; then
               exit 0
             fi
             echo "$name $version not listed yet (attempt $attempt)"; sleep 20
