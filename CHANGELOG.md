@@ -11,6 +11,13 @@
 
 ### Fixed
 
+- A release publishes a tag and nothing else: `publish` and `mcp-registry` check
+  out `refs/tags/<tag>`, so a branch of the same name can no longer pass. The
+  gate installs the packed tarball in an empty directory and runs the public
+  import, a validation and the command before anything is published. The
+  registry check reads the exact entry and retries, and a failing `npm view`
+  says why instead of reading as "not published yet".
+
 - A save keeps a document's own keys named like inherited properties.
   `normalize` tested `key in`, which saw `constructor` or `toString` through
   the prototype and never copied the document's own value.

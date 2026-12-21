@@ -39,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -56,13 +56,22 @@ jobs:
             echo "::error::package.json $declared, server.json $entry - one of them is wrong."
             exit 1
           fi
+          # Only a 404 means "not yet": any other failure (network, registry,
+          # access) is kept and reported as itself.
           for attempt in 1 2 3 4 5 6; do
-            served=$(npm view "$name@$declared" version 2>/dev/null || true)
-            [ "$served" = "$declared" ] && break
-            echo "npm does not serve $name@$declared yet (attempt $attempt)"; sleep 30
+            if served=$(npm view "$name@$declared" version 2>npm-view.err); then
+              [ "$served" = "$declared" ] && break
+              echo "npm does not serve $name@$declared yet (attempt $attempt)"
+            elif grep -q E404 npm-view.err; then
+              echo "npm does not serve $name@$declared yet (attempt $attempt)"
+            else
+              echo "npm view failed (attempt $attempt):"; cat npm-view.err
+            fi
+            served=""
+            sleep 30
           done
           if [ "$served" != "$declared" ]; then
-            echo "::error::npm does not serve $name@$declared; publish first."
+            echo "::error::npm does not serve $name@$declared; last answer: $(tail -n 3 npm-view.err | tr '\n' ' ')"
             exit 1
           fi
 
@@ -89,7 +98,21 @@ jobs:
 
       - name: The registry lists it
         run: |
+          # The exact entry, decoded: a version string elsewhere in the answer
+          # proves nothing. A few tries for propagation.
           name=$(node -p "require('./server.json').name")
           version=$(node -p "require('./server.json').version")
-          curl --proto '=https' --tlsv1.2 -fsS "https://registry.modelcontextprotocol.io/v0/servers?search=$name" | grep -q "\"version\":\"$version\"" \
-            || { echo "::error::$name $version is not listed."; exit 1; }
+          encoded=$(node -p "encodeURIComponent(process.argv[1])" "$name")
+          for attempt in 1 2 3 4 5; do
+            listed=$(curl --proto '=https' --tlsv1.2 -fsS \
+              "https://registry.modelcontextprotocol.io/v0/servers/$encoded/versions/$version" || true)
+            if LISTED="$listed" NAME="$name" VERSION="$version" node -e '
+                let entry;
+                try { entry = JSON.parse(process.env.LISTED).server; } catch { process.exit(1); }
+                process.exit(entry?.name === process.env.NAME && entry?.version === process.env.VERSION ? 0 : 1);'; then
+              exit 0
+            fi
+            echo "$name $version not listed yet (attempt $attempt)"; sleep 20
+          done
+          echo "::error::$name $version is not listed."
+          exit 1
