@@ -23,8 +23,15 @@ import { fileURLToPath } from 'node:url';
 
 /** A value as text for a message. `String()` throws on an object whose
  *  `toString` was replaced, and an untrusted document may carry one. */
-const printed = (value: unknown): string =>
-	typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value));
+const printed = (value: unknown): string => {
+	if (typeof value === 'string') return value;
+	try {
+		return JSON.stringify(value) ?? String(value);
+	} catch {
+		// A bigint, a value holding itself, or one nested past the stack.
+		return `[${typeof value}]`;
+	}
+};
 
 /** Collections whose members carry an `id` unique within that collection. */
 const COLLECTIONS = [
@@ -190,12 +197,7 @@ function negativeLiabilities(doc: AssetNotationDocument): string[] {
 	return list(doc, 'valuations')
 		.filter((v) => {
 			const value = isObject(v.value) ? v.value : {};
-			return (
-				liabilities.has(v.holdingId) &&
-				printed(value.amount ?? '')
-					.trim()
-					.startsWith('-')
-			);
+			return liabilities.has(v.holdingId) && /^\s*-[^1-9]*[1-9]/.test(printed(value.amount ?? ''));
 		})
 		.map(
 			(v) =>

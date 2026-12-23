@@ -320,6 +320,7 @@ describe('the MCP tools', () => {
 			currency: 'USD'
 		});
 		expect(call('net_worth')).toEqual({
+			asOf: expect.any(String),
 			byCurrency: [
 				{ currency: 'EUR', assets: '300000.20', liabilities: '176400.00', net: '123600.20' },
 				{ currency: 'USD', assets: '1234.5', liabilities: '0', net: '1234.5' }
@@ -327,7 +328,8 @@ describe('the MCP tools', () => {
 			oldestAsOf: '2026-06-01',
 			unvaluedHoldingIds: ['empty'],
 			valuedHoldings: 4,
-			uncountedContainerIds: []
+			uncountedContainerIds: [],
+			absentHoldingIds: []
 		});
 	});
 

@@ -387,3 +387,25 @@ describe('a malformed entry in a collection', () => {
 		expect(result.errors.length).toBeGreaterThan(0);
 	});
 });
+
+describe('what is not a debt below zero, nor a reason to throw', () => {
+	const debt = (amount: string) => ({
+		assetnotation: '0.5.0',
+		generatedAt: '2026-08-01T00:00:00Z',
+		holdings: [{ id: 'h1', kind: 'loan', nature: 'liability' }],
+		valuations: [
+			{ id: 'v1', holdingId: 'h1', asOf: '2026-08-01', value: { amount, currency: 'EUR' } }
+		]
+	});
+
+	it('takes a zero written with a sign as zero', () => {
+		expect(validate(debt('-0.00')).errors).toEqual([]);
+		expect(validate(debt('-0.01')).errors).toHaveLength(1);
+	});
+
+	it('answers on a value JSON cannot write', () => {
+		const loop: Record<string, unknown> = {};
+		loop.self = loop;
+		for (const assetnotation of [1n, loop]) expect(validate({ assetnotation }).valid).toBe(false);
+	});
+});

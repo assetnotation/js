@@ -24,8 +24,36 @@ export function entities(doc: AssetNotationDocument, name: string): Entity[] {
  *  `2026-06-23T23:30:00Z` as it should; a text order said otherwise. A date
  *  alone is its UTC midnight; an unreadable one sorts first. */
 export function instantOf(asOf: unknown): number {
-	const t = Date.parse(typeof asOf === 'string' ? asOf : '');
-	return Number.isNaN(t) ? -Infinity : t;
+	const written = typeof asOf === 'string' ? asOf : '';
+	// Both are valid here and `Date.parse` refuses them, which made the newest
+	// valuation the oldest: a leap second, and an offset in hours alone.
+	const leap = /:60(?=[.Zz+-]|$)/.test(written);
+	const readable = written
+		.replace(/:60(?=[.Zz+-]|$)/, ':59')
+		.replace(/(\d[+-]\d{2})$/, offsetInFull);
+	const t = Date.parse(readable);
+	return Number.isNaN(t) ? -Infinity : t + (leap ? 1000 : 0);
+}
+
+/** `+02` as `+02:00`; the end of a plain date is left as it is. */
+const offsetInFull = (end: string, _tail: string, at: number, whole: string): string =>
+	/T/i.test(whole.slice(0, at)) ? `${end}:00` : end;
+
+const DAY_MS = 86_400_000;
+/** The furthest a place on Earth is ahead of UTC. */
+const FURTHEST_AHEAD_MS = 14 * 3_600_000;
+const DATE_ALONE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Whether a date has come at `asOf`. A date alone names no time zone: against
+ * an instant it has come once its day began somewhere, so a balance entered
+ * this morning in Tokyo is not a projection in London.
+ */
+export function hasCome(date: unknown, asOf: string): boolean {
+	const instant = instantOf(date);
+	if (DATE_ALONE.test(asOf)) return instant < instantOf(asOf) + DAY_MS;
+	const ahead = typeof date === 'string' && DATE_ALONE.test(date) ? FURTHEST_AHEAD_MS : 0;
+	return instant - ahead <= instantOf(asOf);
 }
 
 /** The digits of a timestamp's fraction past the millisecond, as a number of
@@ -44,14 +72,16 @@ function atOrAfter(a: unknown, b: unknown): boolean {
 }
 
 /**
- * The latest valuation of every holding, in one pass over the valuations: a
+ * The latest valuation of every holding dated on or before `asOf`, in one pass over the valuations: a
  * lookup per holding filtered the whole list each time, 180 million entries
  * read for a thousand holdings valued daily for six months. On a tie, the one
- * listed last wins, as the stable sort it replaces gave.
+ * listed last wins, as the stable sort it replaces gave. A later one is a
+ * projection (specification section 5.5), not what the holding is worth.
  */
-export function latestValuations(doc: AssetNotationDocument): Map<unknown, Entity> {
+export function latestValuations(doc: AssetNotationDocument, asOf: string): Map<unknown, Entity> {
 	const latest = new Map<unknown, Entity>();
 	for (const v of entities(doc, 'valuations')) {
+		if (!hasCome(v.asOf, asOf)) continue;
 		const held = latest.get(v.holdingId);
 		if (!held || atOrAfter(v.asOf, held.asOf)) latest.set(v.holdingId, v);
 	}

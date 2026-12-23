@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { mergeCsv, netWorth, normalize, upsertHolding } from './wealth.js';
+import { toCsv } from './csv.js';
+import { listHoldings, mergeCsv, netWorth, normalize, upsertHolding } from './wealth.js';
 
 type AssetNotationDocument = Parameters<typeof upsertHolding>[0];
 
@@ -135,5 +136,87 @@ describe('netWorth says which container valuations it left out', () => {
 		const n = netWorth(doc);
 		expect(n.unvaluedHoldingIds).toEqual(['h2']);
 		expect(n.uncountedContainerIds).toEqual(['h1']);
+	});
+});
+
+describe('netWorth is true at a date', () => {
+	const doc = (valuations: [string, string, string][], holdings: object[]): AssetNotationDocument =>
+		({
+			holdings,
+			valuations: valuations.map(([holdingId, asOf, amount], i) => ({
+				id: `v${i}`,
+				holdingId,
+				asOf,
+				value: { amount, currency: 'EUR' }
+			}))
+		}) as unknown as AssetNotationDocument;
+	const loan = { id: 'loan', kind: 'loan', nature: 'liability' };
+	const cash = { id: 'cash', kind: 'checking', nature: 'asset' };
+
+	it('owes a loan what is owed today, not what its schedule ends on', () => {
+		const scheduled = doc(
+			[
+				['loan', '2026-01-01', '100000'],
+				['loan', '2099-01-01', '0']
+			],
+			[loan]
+		);
+		expect(netWorth(scheduled).byCurrency[0].liabilities).toBe('100000');
+		expect(netWorth(scheduled, { asOf: '2099-01-01' }).byCurrency[0].liabilities).toBe('0');
+		expect(listHoldings(scheduled)[0].latestValuation).toMatchObject({ asOf: '2026-01-01' });
+		expect(toCsv(scheduled)).toContain(';100000;2026-01-01;');
+		expect(toCsv(scheduled, { asOf: '2099-01-02' })).toContain(';0;2099-01-01;');
+	});
+
+	it('leaves out a holding closed or not opened yet, and says which', () => {
+		const dated = doc(
+			[
+				['gone', '2020-01-01', '50'],
+				['later', '2020-01-01', '70'],
+				['cash', '2020-01-01', '10']
+			],
+			[
+				{ ...cash, id: 'gone', closedAt: '2026-06-01' },
+				{ ...cash, id: 'later', openedAt: '2026-07-01' },
+				{ ...cash, openedAt: '2020-01-01', closedAt: '2099-01-01' }
+			]
+		);
+		const total = netWorth(dated, { asOf: '2026-06-01' });
+		expect(total.byCurrency[0].net).toBe('10');
+		expect(total.absentHoldingIds).toEqual(['gone', 'later']);
+		expect(netWorth(dated, { asOf: '2026-05-31' }).byCurrency[0].net).toBe('60');
+	});
+
+	it('counts a balance dated today where today came first, and one of the whole asked day', () => {
+		const today = doc([['cash', '2026-12-24', '10']], [cash]);
+		expect(netWorth(today, { asOf: '2026-12-23T15:00:00Z' }).valuedHoldings).toBe(1);
+		expect(netWorth(today, { asOf: '2026-12-23T09:00:00Z' }).unvaluedHoldingIds).toEqual(['cash']);
+		const evening = doc([['cash', '2026-12-24T20:00:00Z', '10']], [cash]);
+		expect(netWorth(evening, { asOf: '2026-12-24' }).valuedHoldings).toBe(1);
+	});
+
+	it.each(['2016-12-31T23:59:60Z', '2016-12-31T20:00:00+02'])(
+		'reads %s as newer than 2015',
+		(asOf) => {
+			const dated = doc(
+				[
+					['cash', '2015-01-01', '100'],
+					['cash', asOf, '200']
+				],
+				[cash]
+			);
+			expect(netWorth(dated).byCurrency[0].net).toBe('200');
+		}
+	);
+});
+
+describe('mergeCsv and the dollar', () => {
+	it('reads a dollar sign in the dollar of the document', () => {
+		const { doc } = mergeCsv(
+			{ baseCurrency: 'CAD', holdings: [] } as unknown as AssetNotationDocument,
+			'label,amount\nCash,$100',
+			{}
+		);
+		expect((doc.holdings as { currency: string }[])[0].currency).toBe('CAD');
 	});
 });
