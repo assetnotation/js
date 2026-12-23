@@ -645,3 +645,62 @@ describe('what an audit found the reader getting wrong', () => {
 		).toThrow('names another holding');
 	});
 });
+
+describe('amounts as the whole sheet writes them', () => {
+	const read = (csv: string, options = {}) =>
+		(
+			fromCsv(csv, { generatedAt: '2026-06-24T00:00:00Z', ...options }).valuations as {
+				asOf: string;
+				value: { amount: string; currency: string };
+			}[]
+		).map(({ value, asOf }) => `${value.amount} ${value.currency} ${asOf}`);
+
+	it('groups thousands by the dot once a comma has shown the decimals', () => {
+		expect(read('label;amount\nFlat;250.000\nCash;12.500,50\nLoan;91,32')).toEqual([
+			'250000 EUR 2026-06-24',
+			'12500.50 EUR 2026-06-24',
+			'91.32 EUR 2026-06-24'
+		]);
+		expect(read('label\tamount\nFlat\t1,234\nCash\t5,678.90')[0]).toMatch(/^1234 /);
+		expect(read('label;amount\nFlat;1.250.000')[0]).toMatch(/^1250000 /);
+	});
+
+	it('keeps three decimals where nothing says they are thousands', () => {
+		expect(read('label;amount\nCoin;1.234')[0]).toMatch(/^1\.234 /);
+		expect(read('label;amount\nCoin;1.234\nA;1,5\nB;2.5')[0]).toMatch(/^1\.234 /);
+	});
+
+	it('reads pence and cents as hundredths of their currency', () => {
+		expect(
+			read('label,amount,currency\nA,2500,GBp\nB,-7.5,GBX\nC,12345,ZAc\nD,2500,gbp\nE,x,GBp')
+		).toEqual([
+			'25.00 GBP 2026-06-24',
+			'-0.075 GBP 2026-06-24',
+			'123.45 ZAR 2026-06-24',
+			'2500 GBP 2026-06-24',
+			'x GBP 2026-06-24'
+		]);
+	});
+
+	it('reads a dollar sign in the dollar the caller named, and US elsewhere', () => {
+		expect(read('label,amount\nA,$100', { baseCurrency: 'CAD' })[0]).toMatch(/^100 CAD/);
+		expect(read('label,amount\nA,$100', { baseCurrency: 'EUR' })[0]).toMatch(/^100 USD/);
+	});
+
+	it('knows a balance and a date by those names', () => {
+		expect(read('label;balance;date\nCurrent account;4210,55;24/06/2025')).toEqual([
+			'4210.55 EUR 2025-06-24'
+		]);
+		expect(read('label;amount;value;asOf;date\nA;1;2;2025-01-01;2024-01-01')).toEqual([
+			'1 EUR 2025-01-01'
+		]);
+	});
+
+	it('refuses a sheet whose amounts sit under a column it does not read', () => {
+		expect(() => fromCsv('label;solde\nA;12')).toThrow(/no amount column, and "solde" is not read/);
+	});
+
+	it('reads the lines of a file that ends them with a bare carriage return', () => {
+		expect(read('label;amount\rA;1\rB;2')).toHaveLength(2);
+	});
+});

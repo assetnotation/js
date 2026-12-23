@@ -8,8 +8,8 @@
  * Amounts are decimal strings all the way through and are summed exactly.
  */
 
-import { csvColumns, fromCsv, readCsv, type FromCsvOptions } from './csv.js';
-import { entities, latestValuations, text, type Entity } from './document.js';
+import { csvColumns, readCsv, type FromCsvOptions } from './csv.js';
+import { entities, hasCome, instantOf, latestValuations, text, type Entity } from './document.js';
 import { isDecimal, negateDecimal, sumDecimals } from './decimal.js';
 import { supportedVersions, type AssetNotationDocument } from './validate.js';
 
@@ -218,12 +218,22 @@ export function addValuation(
 	return { doc: { ...doc, valuations: [...entities(doc, 'valuations'), valuation] }, valuation };
 }
 
+export interface AsOfOptions {
+	/** The date or instant the figures are true for. Defaults to now. */
+	asOf?: string;
+}
+
+const now = (): string => new Date().toISOString();
+
 export interface NetWorth {
+	/** The date or instant the total is true for. */
+	asOf: string;
 	/** Assets minus liabilities, one line per currency, exact. */
 	byCurrency: { currency: string; assets: string; liabilities: string; net: string }[];
 	/** The date of the oldest valuation that entered the total, or null when none did. */
 	oldestAsOf: string | null;
-	/** Holdings that counted for nothing because they have no valuation. */
+	/** Holdings that counted for nothing because they have no valuation yet: one
+	 *  dated after `asOf` is a projection and does not count. */
 	unvaluedHoldingIds: string[];
 	/** Holdings counted, by their latest valuation. */
 	valuedHoldings: number;
@@ -231,18 +241,28 @@ export interface NetWorth {
 	 *  a container counts through its leaves (spec section 6), so its own value
 	 *  is left out even where a leaf has none. */
 	uncountedContainerIds: string[];
+	/** Holdings that did not exist at `asOf`, by their `openedAt` and `closedAt`. */
+	absentHoldingIds: string[];
 }
 
+/** Whether a holding exists at a date: from `openedAt` inclusive to `closedAt` exclusive. */
+const existsAt = (h: Entity, asOf: string): boolean =>
+	(h.openedAt === undefined || hasCome(h.openedAt, asOf)) &&
+	(h.closedAt === undefined || !hasCome(h.closedAt, asOf));
+
 /**
- * What the document adds up to, from the LATEST valuation of each holding.
+ * What the document adds up to at a date, today unless said: from the latest
+ * valuation of each holding dated on or before it. A scheduled value and a
+ * holding closed since are left out (spec sections 5.3 and 5.5).
  * One line per currency, because converting between them is a judgement call
  * this function refuses to make silently. A container is counted through its
  * leaves, never on its own valuation (spec section 6): an unvalued leaf adds
  * nothing, and the container's own value is reported in `uncountedContainerIds`
  * rather than dropped without a word.
  */
-export function netWorth(doc: AssetNotationDocument): NetWorth {
-	const latest = latestValuations(doc);
+export function netWorth(doc: AssetNotationDocument, options: AsOfOptions = {}): NetWorth {
+	const asOf = options.asOf ?? now();
+	const latest = latestValuations(doc, asOf);
 	const assets = new Map<string, string[]>();
 	const liabilities = new Map<string, string[]>();
 	const unvaluedHoldingIds: string[] = [];
@@ -253,9 +273,14 @@ export function netWorth(doc: AssetNotationDocument): NetWorth {
 	const containers = new Set(entities(doc, 'holdings').map((h) => h.parentId));
 
 	const uncountedContainerIds: string[] = [];
+	const absentHoldingIds: string[] = [];
 	for (const h of entities(doc, 'holdings')) {
 		if (containers.has(h.id)) {
 			if (latest.has(h.id)) uncountedContainerIds.push(String(h.id));
+			continue;
+		}
+		if (!existsAt(h, asOf)) {
+			absentHoldingIds.push(String(h.id));
 			continue;
 		}
 		const v = latest.get(h.id);
@@ -275,14 +300,14 @@ export function netWorth(doc: AssetNotationDocument): NetWorth {
 		const amounts = bucket.get(currency);
 		if (amounts) amounts.push(amount);
 		else bucket.set(currency, [amount]);
-		if (oldest === undefined || Date.parse(String(v.asOf)) < Date.parse(String(oldest.asOf)))
-			oldest = v;
+		if (oldest === undefined || instantOf(v.asOf) < instantOf(oldest.asOf)) oldest = v;
 	}
 
 	const currencies = [...new Set([...assets.keys(), ...liabilities.keys()])].sort((a, b) =>
 		a.localeCompare(b)
 	);
 	return {
+		asOf,
 		byCurrency: currencies.map((currency) => {
 			const a = sumDecimals(assets.get(currency) ?? ['0']);
 			const l = sumDecimals(liabilities.get(currency) ?? ['0']);
@@ -291,15 +316,16 @@ export function netWorth(doc: AssetNotationDocument): NetWorth {
 		oldestAsOf: oldest === undefined ? null : String(oldest.asOf),
 		unvaluedHoldingIds,
 		valuedHoldings,
-		uncountedContainerIds
+		uncountedContainerIds,
+		absentHoldingIds
 	};
 }
 
 /** A holding as a reader wants to see it: with its institution's name and
  *  what it was last worth, instead of ids to chase. */
-export function listHoldings(doc: AssetNotationDocument): Entity[] {
+export function listHoldings(doc: AssetNotationDocument, options: AsOfOptions = {}): Entity[] {
 	const names = new Map(entities(doc, 'institutions').map((i) => [i.id, i.name]));
-	const latest = latestValuations(doc);
+	const latest = latestValuations(doc, options.asOf ?? now());
 	return entities(doc, 'holdings').map((h) => {
 		const v = latest.get(h.id);
 		return {
@@ -331,11 +357,12 @@ export function mergeCsv(
 	// Read with the ISO code for "no currency" as the base: a row that names
 	// none, by column or by sign, then says so, and takes the currency of the
 	// holding it lands on instead of the converter's EUR.
-	const { doc: imported, blank } = readCsv(csv, { ...options, baseCurrency: UNSTATED });
+	const dollar = options.baseCurrency ?? text(doc.baseCurrency);
+	const { doc: imported, blank } = readCsv(csv, { ...options, baseCurrency: UNSTATED }, dollar);
 	// XXX is also a currency a row may STATE. Read once more under another
 	// base: a currency that follows the base was unstated, one that stays XXX
 	// was written in the sheet and is kept.
-	const probe = fromCsv(csv, { ...options, baseCurrency: PROBE });
+	const { doc: probe } = readCsv(csv, { ...options, baseCurrency: PROBE }, dollar);
 	const stated = (probed: Entity | undefined): boolean => probed?.currency === UNSTATED;
 	const probedHoldings = entities(probe, 'holdings');
 	const probedValues = entities(probe, 'valuations').map((v) => v.value as Entity);

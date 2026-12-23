@@ -18,6 +18,7 @@ npx asset-notation mcp      wealth.json
 ```
 
 ```ts
+import { readFileSync } from 'node:fs';
 import { validate, fromCsv, toCsv } from 'asset-notation';
 
 const doc = fromCsv(readFileSync('accounts.csv', 'utf8'));
@@ -32,6 +33,11 @@ their existing numbers cannot get into, so the converter comes first.
 One row is one holding and what it was last worth. Everyone already keeps that
 shape, with a line per account, a label, a balance and a date.
 
+The columns read are `label`, `amount` (or `balance`, `value`), `asOf` (or `date`),
+`currency`, `kind`, `nature`, `institution`, `source`, `id` and `parentId`, in any
+order and any case. A row with no date takes the day of the import. Another column is
+ignored, unless it leaves the sheet without amounts: that sheet is refused.
+
 Two details decide whether this works outside an English-speaking office, and the
 converter handles both. A spreadsheet saved from a French, German or Spanish Excel
 separates columns with a semicolon and writes decimals with a comma. Read as
@@ -43,6 +49,10 @@ Thousands grouping is dropped, including the no-break spaces a spreadsheet
 writes (`1 234,56` and `1,234.56` both land on `1234.56`). Dates follow the same
 logic. `24/06/2026` and `24.06.2026` read day first, `06/24/2026` month first, and
 when both orders fit, the delimiter decides.
+
+`250.000` alone could be either number, so it stays as written until another amount
+of the file shows that its decimals follow a comma. Pence and cents
+(`GBp`, `GBX`, `ZAc`, `ILa`) become hundredths of their currency.
 
 ## Use it from an AI assistant
 
@@ -76,7 +86,8 @@ The server exposes the tools `read_document`, `net_worth`, `list_holdings`,
 Every write validates the whole document first and refuses an invalid one with its
 errors. The file is then rewritten whole, two-space indented, with amounts kept as
 strings. `net_worth` sums the latest valuation of each holding exactly, one line
-per currency, and gives the date of the oldest valuation it used.
+per currency, and gives the date of the oldest valuation it used. A value dated in the
+future, as in a loan's schedule, and a holding already closed are left out.
 
 ### If you are an AI asked to manage someone's wealth
 
@@ -130,16 +141,21 @@ validate(doc: unknown): {
 
 supportedVersions(): string[]
 
-toCsv(doc, { delimiter? }): string
+toCsv(doc, { delimiter?, asOf? }): string
 fromCsv(text, { delimiter?, generatedAt?, version?, baseCurrency?, dateOrder? }): Document
 
-netWorth(doc): {
+netWorth(doc, { asOf? }): {
+  asOf: string;                 // the date the total is true for, now unless given
   byCurrency: { currency, assets, liabilities, net }[];  // decimal strings
   oldestAsOf: string | null;
   unvaluedHoldingIds: string[];
   valuedHoldings: number;
+  uncountedContainerIds: string[];  // counted through what they hold
+  absentHoldingIds: string[];       // closed, or not opened yet
 }
 ```
+
+`netWorth` counts each holding whole: `ownership` shares are not applied.
 
 `fromCsv` takes `generatedAt` instead of reading the clock. The same input then
 always produces the same bytes, so a converted file can be diffed or committed.

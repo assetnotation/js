@@ -1,5 +1,6 @@
 // asset-notation - the reference implementation of the Asset Notation format.
 //
+//   import { readFileSync } from 'node:fs';
 //   import { validate, fromCsv, toCsv } from 'asset-notation';
 //
 //   const doc = fromCsv(readFileSync('accounts.csv', 'utf8'));
@@ -17,7 +18,7 @@ export { validate, supportedVersions } from './validate.js';
 export type { AssetNotationDocument, ValidationResult } from './validate.js';
 
 export { toCsv, fromCsv, COLUMNS } from './csv.js';
-export type { CsvOptions, FromCsvOptions } from './csv.js';
+export type { CsvOptions, FromCsvOptions, ToCsvOptions } from './csv.js';
 
 export { netWorth } from './wealth.js';
-export type { NetWorth } from './wealth.js';
+export type { AsOfOptions, NetWorth } from './wealth.js';

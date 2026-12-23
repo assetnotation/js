@@ -139,7 +139,7 @@ const csvShape = {
 		.string()
 		.min(1)
 		.describe(
-			'The spreadsheet text, with a header row. Columns: label, amount, asOf, currency, kind, nature, institution, source, id.'
+			'The spreadsheet text, with a header row. Columns: label, amount, asOf, currency, kind, nature, institution, source, id, parentId. Any other column is ignored.'
 		),
 	baseCurrency: CURRENCY.optional().describe('Currency of rows that name none.')
 };
@@ -306,10 +306,10 @@ export function wealthTools(
 		{
 			name: 'net_worth',
 			description:
-				'What the person is worth: assets minus liabilities, per currency, from the latest valuation of each holding, summed exactly. Also tells the date of the oldest valuation used and the holdings that have none. Call it when asked for net worth, total wealth or a summary.',
+				'What the person is worth: assets minus liabilities, per currency, from the latest valuation of each holding up to today, summed exactly. A value dated in the future (a loan schedule) and a holding already closed are left out. Also tells the date of the oldest valuation used and the holdings that have none. Call it when asked for net worth, total wealth or a summary.',
 			inputSchema: {},
 			readOnly: true,
-			run: () => netWorth(file.readValid())
+			run: () => netWorth(file.readValid(), { asOf: now() })
 		},
 		{
 			name: 'list_holdings',
@@ -317,7 +317,7 @@ export function wealthTools(
 				'List every holding with its institution name and latest valuation. Call it before updating or valuing a holding, to find its id.',
 			inputSchema: {},
 			readOnly: true,
-			run: () => listHoldings(file.readValid())
+			run: () => listHoldings(file.readValid(), { asOf: now() })
 		},
 		{
 			name: 'upsert_holding',

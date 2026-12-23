@@ -11,6 +11,26 @@
 
 ### Fixed
 
+- `netWorth`, `list_holdings` and `toCsv` read what is true today. They took the
+  latest valuation whatever its date, so a loan of 100 000 whose schedule ends
+  on 0 in 2042 was worth nothing today, and a closed holding still counted. A
+  valuation dated after `asOf` (now unless given) is a projection and is left
+  out, as is a holding outside its `openedAt` and `closedAt`, listed in
+  `absentHoldingIds` (spec sections 5.3 and 5.5).
+- `fromCsv` no longer reads pence as pounds: `2500,GBp` was 2500 GBP, valid and a
+  hundred times too much. `GBp`, `GBX`, `ZAc` and `ILa` are hundredths.
+- `250.000` is 250 000 in a file whose other amounts write their decimals with a
+  comma. It was read as 250, silently. `1.250.000` is read too.
+- A column named `balance`, `value` or `date` is read, as the README says a sheet
+  looks. It was dropped without a word, and the row dated today. A sheet left
+  with no amounts by a column it does not know is refused.
+- `$100` is in the dollar the caller or the document names (`CAD`, `AUD`...).
+- A leap second and an offset in hours alone sort where they belong. They read
+  as the oldest valuation of all.
+- `validate` takes `-0.00` owed as zero, and answers on a value JSON cannot write
+  instead of throwing. A file with bare carriage returns is read.
+- `require('asset-notation')` resolves where Node can require a module.
+
 - A release publishes a tag and nothing else: `publish` and `mcp-registry` check
   out `refs/tags/<tag>`, so a branch of the same name can no longer pass. The
   gate installs the packed tarball in an empty directory and runs the public

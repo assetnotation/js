@@ -43,6 +43,12 @@ export interface CsvOptions {
 	delimiter?: ',' | ';' | '\t';
 }
 
+export interface ToCsvOptions extends CsvOptions {
+	/** The date or instant the amounts are true for: a later valuation is a
+	 *  projection and is not written. Defaults to now. */
+	asOf?: string;
+}
+
 const misplacedQuote = (): Error =>
 	new Error('asset-notation: the CSV has a quote inside an unquoted field');
 
@@ -89,7 +95,7 @@ function records(text: string): string[] {
 	for (let i = 0; i < text.length; i++) {
 		const c = text[i];
 		if (c === '"') quoted = !quoted;
-		else if (c === '\n' && !quoted) {
+		else if ((c === '\n' || (c === '\r' && text[i + 1] !== '\n')) && !quoted) {
 			out.push(text.slice(start, i).replace(/\r$/, ''));
 			start = i + 1;
 		}
@@ -153,12 +159,14 @@ function fieldsUnder(header: string, delimiter: string): number {
  * the column separator, and spaces - including the narrow no-break space French
  * spreadsheets use for thousands - are dropped.
  */
-function amountOf(raw: string, delimiter: string): string {
+function amountOf(raw: string, delimiter: string, mark?: DecimalMark): string {
 	// \u00A0 (no-break) and \u202F (narrow no-break) are the spaces a spreadsheet
 	// writes between thousands. Written as escapes on purpose: the characters
 	// themselves are invisible in a diff, and a linter is right to refuse them.
 	const cleaned = raw.replace(/[\s\u00A0\u202F]/g, '').trim();
 	if (cleaned === '') return '';
+	const alone = groupedAlone(cleaned, mark);
+	if (alone !== undefined) return alone;
 	if (delimiter !== ',' && cleaned.includes(',') && !cleaned.includes('.')) {
 		return cleaned.replace(',', '.');
 	}
@@ -181,6 +189,38 @@ function amountOf(raw: string, delimiter: string): string {
 	return cleaned;
 }
 
+type DecimalMark = ',' | '.';
+
+/** An amount that holds one kind of mark, and only as groups of thousands:
+ *  `1.250.000` always, `250.000` once the file has shown its decimals are commas. */
+function groupedAlone(cleaned: string, mark: DecimalMark | undefined): string | undefined {
+	const marks = new Set(cleaned.match(/[.,]/g) ?? []);
+	if (marks.size !== 1) return undefined;
+	const [group] = marks;
+	const groups = cleaned.split(group).length - 1;
+	const known = mark !== undefined && mark !== group;
+	if (!(groups > 1 || known) || !groupedByThousands(cleaned, group)) return undefined;
+	return cleaned.replaceAll(group, '');
+}
+
+/**
+ * The mark a file writes before its decimals, when its own amounts say so:
+ * `12.500,50` and `91,32` answer, `250.000` alone does not. Two amounts that
+ * disagree settle nothing.
+ */
+function decimalMarkOf(amounts: string[]): DecimalMark | undefined {
+	const seen = new Set<DecimalMark>();
+	for (const amount of amounts) {
+		const last = /[.,](?=[^.,]*$)/.exec(amount);
+		if (last === null) continue;
+		const other = last[0] === ',' ? '.' : ',';
+		const decimals = /^\d*/.exec(amount.slice(last.index + 1))?.[0].length;
+		const once = amount.indexOf(last[0]) === last.index;
+		if (once && (amount.includes(other) || decimals !== 3)) seen.add(last[0] as DecimalMark);
+	}
+	return seen.size === 1 ? [...seen][0] : undefined;
+}
+
 function splitAt(text: string, index: number): [string, string] {
 	return [text.slice(0, index), text.slice(index + 1)];
 }
@@ -195,22 +235,62 @@ function groupedByThousands(whole: string, group: string): boolean {
  *  can only mean. The yen sign is absent on purpose: it is also the yuan's. */
 const SIGNS: Readonly<Record<string, string>> = { '\u20AC': 'EUR', '\u00A3': 'GBP', $: 'USD' };
 
+/** The currencies a `$` stands for at home: under such a base it is that one. */
+const DOLLARS = new Set(
+	'USD CAD AUD NZD SGD HKD TWD BSD BBD BMD BND BZD FJD GYD JMD KYD LRD NAD SBD SRD TTD XCD ARS CLP COP MXN UYU'.split(
+		' '
+	)
+);
+
+const signOf = (sign: string, dollar: string | undefined): string | undefined =>
+	sign === '$' && dollar !== undefined && DOLLARS.has(dollar) ? dollar : SIGNS[sign];
+
+/** The hundredths some exchanges quote in, by the code a price list prints. */
+const HUNDREDTHS: Readonly<Record<string, string>> = {
+	GBp: 'GBP',
+	GBX: 'GBP',
+	ZAc: 'ZAR',
+	ILa: 'ILS'
+};
+
 /** The currency a column names: an ISO code in any case, or one of the signs
  *  a spreadsheet writes in its own currency column. */
-function currencyOf(column: string): string {
-	return SIGNS[column] ?? column.toUpperCase();
+function currencyOf(column: string, dollar: string | undefined): string {
+	return signOf(column, dollar) ?? HUNDREDTHS[column] ?? column.toUpperCase();
+}
+
+/** A hundredth of a decimal string, exact: `2500` is `25.00`. */
+function hundredthOf(amount: string): string {
+	const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(amount);
+	if (parts === null) return amount;
+	const [, sign, whole, fraction = ''] = parts;
+	const digits = whole.padStart(3, '0');
+	return `${sign}${digits.slice(0, -2).replace(/^0+(?=\d)/, '')}.${digits.slice(-2)}${fraction}`;
 }
 
 /** A sign or an ISO code printed at one end of an amount: `12345,67\u20AC`,
  *  `$1,234.50`, `EUR 1 000`. Spaces are already gone when this runs. */
-function currencyMark(cleaned: string): { mark: string; currency: string } | undefined {
+function currencyMark(
+	cleaned: string,
+	dollar: string | undefined
+): { mark: string; currency: string } | undefined {
 	for (const at of [cleaned.slice(0, 1), cleaned.slice(-1)]) {
-		if (at in SIGNS) return { mark: at, currency: SIGNS[at] };
+		const currency = signOf(at, dollar);
+		if (currency !== undefined) return { mark: at, currency };
 	}
 	for (const at of [cleaned.slice(0, 3), cleaned.slice(-3)]) {
 		if (/^[A-Z]{3}$/.test(at)) return { mark: at, currency: at };
 	}
 	return undefined;
+}
+
+/** What the whole file says of how each of its amounts reads. */
+interface Reading {
+	delimiter: string;
+	baseCurrency: string | undefined;
+	/** The currency a bare `$` stands for, when the caller named a dollar. */
+	dollar: string | undefined;
+	mark: DecimalMark | undefined;
 }
 
 /**
@@ -227,18 +307,17 @@ function currencyMark(cleaned: string): { mark: string; currency: string } | und
 function amountAndCurrency(
 	rawAmount: string,
 	column: string,
-	delimiter: string,
-	baseCurrency: string | undefined
+	{ delimiter, baseCurrency, dollar, mark }: Reading
 ): { amount: string; currency: string } {
 	const cleaned = rawAmount.replace(/[\s\u00A0\u202F]/g, '');
-	const found = currencyMark(cleaned);
+	const found = currencyMark(cleaned, dollar);
 	const currency = column || found?.currency || baseCurrency || 'EUR';
-	if (found === undefined) return { amount: amountOf(cleaned, delimiter), currency };
+	if (found === undefined) return { amount: amountOf(cleaned, delimiter, mark), currency };
 	if (found.currency !== currency) return { amount: cleaned, currency };
 	const bare = cleaned.startsWith(found.mark)
 		? cleaned.slice(found.mark.length)
 		: cleaned.slice(0, -found.mark.length);
-	return { amount: amountOf(bare, delimiter), currency };
+	return { amount: amountOf(bare, delimiter, mark), currency };
 }
 
 /**
@@ -268,7 +347,7 @@ function dateOf(raw: string, delimiter: string, order?: FromCsvOptions['dateOrde
 /** Write the document as a spreadsheet: one row per holding, with what it was
  *  last worth. Holdings with no valuation keep their row, with empty amount and
  *  date - dropping them would silently lose an account someone declared. */
-export function toCsv(doc: AssetNotationDocument, options: CsvOptions = {}): string {
+export function toCsv(doc: AssetNotationDocument, options: ToCsvOptions = {}): string {
 	const delimiter = options.delimiter ?? ';';
 	const institutions = new Map<string, string>();
 	for (const raw of Array.isArray(doc.institutions) ? doc.institutions : []) {
@@ -277,7 +356,7 @@ export function toCsv(doc: AssetNotationDocument, options: CsvOptions = {}): str
 	}
 
 	const lines = [COLUMNS.join(delimiter)];
-	const latest = latestValuations(doc);
+	const latest = latestValuations(doc, options.asOf ?? new Date().toISOString());
 	for (const raw of Array.isArray(doc.holdings) ? doc.holdings : []) {
 		const h = raw as Record<string, unknown>;
 		const v = latest.get(h.id);
@@ -334,7 +413,24 @@ export interface FromCsvOptions extends CsvOptions {
 export function csvColumns(text: string, delimiter?: ',' | ';' | '\t'): string[] {
 	const first = records(text).find((l) => l.trim() !== '');
 	if (first === undefined) return [];
-	return splitLine(first, delimiter ?? detectDelimiter(first)).map((h) => h.trim().toLowerCase());
+	return namesOf(splitLine(first, delimiter ?? detectDelimiter(first)));
+}
+
+/** The words a sheet uses for a column this format names otherwise. */
+const ALSO_NAMED: Readonly<Record<string, string>> = {
+	balance: 'amount',
+	value: 'amount',
+	date: 'asof'
+};
+
+/** The columns of a header, in lower case and under the name they are read by.
+ *  A sheet that has the column itself keeps its `date` or `value` to itself. */
+function namesOf(cells: string[]): string[] {
+	const header = cells.map((h) => h.trim().toLowerCase());
+	return header.map((name) => {
+		const read = ALSO_NAMED[name];
+		return read === undefined || header.includes(read) ? name : read;
+	});
 }
 
 export function fromCsv(text: string, options: FromCsvOptions = {}): AssetNotationDocument {
@@ -351,7 +447,8 @@ const BLANK_DEFAULTS = ['kind', 'nature'] as const;
  */
 export function readCsv(
 	text: string,
-	options: FromCsvOptions = {}
+	options: FromCsvOptions = {},
+	dollar = options.baseCurrency
 ): { doc: AssetNotationDocument; blank: ReadonlySet<string>[] } {
 	const lines = records(text).filter((l) => l.trim() !== '');
 	if (lines.length === 0) throw new Error('asset-notation: the CSV is empty');
@@ -360,9 +457,16 @@ export function readCsv(
 	// the same instant, and the row's was empty when no option was given.
 	const generatedAt = options.generatedAt ?? new Date().toISOString();
 	const delimiter = options.delimiter ?? detectDelimiter(lines[0]);
-	const header = splitLine(lines[0], delimiter).map((h) => h.trim().toLowerCase());
+	const header = namesOf(splitLine(lines[0], delimiter));
 	if (!header.includes('label') && !header.includes('amount')) {
 		throw new Error('asset-notation: the CSV has neither a label nor an amount column');
+	}
+	const known = new Set<string>(COLUMNS.map((c) => c.toLowerCase()));
+	const unknown = header.filter((name) => name !== '' && !known.has(name));
+	if (!header.includes('amount') && unknown.length > 0) {
+		throw new Error(
+			`asset-notation: the CSV has no amount column, and "${unknown.join('", "')}" is not read; the columns are ${COLUMNS.join(', ')}`
+		);
 	}
 	// Two columns of one name: only the first was read, the second dropped unseen.
 	// The header is read in lower case, so `asOf` is looked for as `asof`.
@@ -380,8 +484,12 @@ export function readCsv(
 	const valuations: Record<string, unknown>[] = [];
 	const institutions = new Map<string, string>();
 
-	for (let i = 1; i < lines.length; i++) {
-		const row = splitLine(lines[i], delimiter);
+	const rows = lines.slice(1).map((line) => splitLine(line, delimiter));
+	const mark = decimalMarkOf(rows.map((row) => at(row, 'amount').replace(/[\s\u00A0\u202F]/g, '')));
+	const reading: Reading = { delimiter, baseCurrency: options.baseCurrency, dollar, mark };
+
+	for (const [index, row] of rows.entries()) {
+		const i = index + 1;
 		// A row wider than its header is a value split by the delimiter (`1234,56`
 		// under a comma header); reading it would drop the cents without a word.
 		if (row.length > header.length) {
@@ -390,12 +498,10 @@ export function readCsv(
 			);
 		}
 		const label = at(row, 'label');
-		const { amount, currency } = amountAndCurrency(
-			at(row, 'amount'),
-			currencyOf(at(row, 'currency')),
-			delimiter,
-			options.baseCurrency
-		);
+		const named = at(row, 'currency');
+		const stated = amountAndCurrency(at(row, 'amount'), currencyOf(named, dollar), reading);
+		const { currency } = stated;
+		const amount = named in HUNDREDTHS ? hundredthOf(stated.amount) : stated.amount;
 		// A holding with an id but no label nor valuation is one `toCsv` wrote:
 		// only a row with nothing in any cell is padding.
 		if (row.every((cell) => cell.trim() === '')) continue;
